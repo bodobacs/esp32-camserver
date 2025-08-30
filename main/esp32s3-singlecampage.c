@@ -42,7 +42,13 @@ static const char *TAG_CAMERA = "camera";
 
 void psram_available(void)
 {
-	ESP_LOGI(TAG_CAMERA, "Total HEAP size: %d, PSRAM size: %d", heap_caps_get_total_size(MALLOC_CAP_SPIRAM), esp_psram_get_size());
+#if CONFIG_IDF_TARGET_ESP32
+    size_t psram = esp_psram_get_size();
+#else
+    size_t psram = psram_found() ? esp_psram_get_available_size() : 0;
+#endif
+
+	ESP_LOGI(TAG_CAMERA, "Total HEAP size: %d, PSRAM size: %d", heap_caps_get_total_size(MALLOC_CAP_SPIRAM), psram);
 }
 
 bool init_camera(void)
@@ -82,16 +88,19 @@ bool init_camera(void)
     return false;
   }
 
-  // Get sensor and configure
-  sensor_t *s = esp_camera_sensor_get();
-  if (!s) {
-    ESP_LOGE(TAG_CAMERA, "Failed to get camera sensor");
-    return false;
-  }
+	vTaskDelay(pdMS_TO_TICKS(100)); // 100 ms delay
 
-  // Optional: flip image horizontally
-  // s->set_hmirror(s, 1);
-  
+	// Get sensor and configure
+	sensor_t *s = esp_camera_sensor_get();
+	if (!s) {
+		ESP_LOGE(TAG_CAMERA, "Failed to get camera sensor");
+		return false;
+	}
+
+	//allow maximum gain
+	s->set_gainceiling(s, 6);
+	ESP_LOGI("CAMERA", "Gain Ceiling set to: %d", s->status.gainceiling);
+
   // Optional: flip image vertically  
   // s->set_vflip(s, 1);
   
@@ -177,7 +186,8 @@ bool connect_wifi(void)
   return true;
 }
 
-static esp_err_t capture_handler(httpd_req_t *req) {
+static esp_err_t capture_handler(httpd_req_t *req)
+{
   esp_err_t res = ESP_OK;
 
   if (take_picture())
@@ -231,10 +241,157 @@ static esp_err_t capture_handler(httpd_req_t *req) {
   return res;
 }
 
+#define HTML_BUF_SIZE 2048
+static esp_err_t status_handler(httpd_req_t *req)
+{
+	esp_err_t res = ESP_OK;
+
+    char html[HTML_BUF_SIZE];
+    memset(html, 0, sizeof(html));
+
+    // start HTML
+    snprintf(html, sizeof(html),
+             "<html><body><h2>Camera Settings</h2><ol>");
+
+    sensor_t *s = esp_camera_sensor_get();
+    if (!s)
+    {
+        snprintf(html, sizeof(html),
+									"<!DOCTYPE html>"
+									"<html>"
+									"<head><title>ESP32 Page</title></head>"
+									"<body>"
+									"<h1>Failed to read settings.</h1>"
+									"<p></p>"
+									"</body>"
+									"</html>");
+        return res;
+    }
+
+    char line[128];
+
+/*
+| Member        | Values / Range       | Default | Desc            |
+|---------------|----------------------|---------|-----------------|
+| aec           | true / false         | en      | Auto Exposure   |
+| aec2          | true / false         | sd      | 2nd-stage AE    |
+| ae_level      | int, e.g., -2…+2     | 0       | AE aggressiveness |
+| aec_value     | int 0–1200           | ro      | Current AE level |
+| agc           | true / false         | en      | Auto Gain Ctrl  |
+| agc_gain      | int 0–30             | auto    | Manual gain     |
+| gainceiling   | 2x, 4x, 8x…          | 4x–8x   | Max gain        |
+| bpc           | true / false         | en      | Bad pixel corr. |
+| wpc           | true / false         | en      | White pixel corr. |
+| raw_gma       | true / false         | en      | Raw gamma       |
+| lenc          | true / false         | en      | Lens correction |
+| dcw           | true / false         | en      | Downscale/crop  |
+| colorbar      | true / false         | dis     | Test pattern    |
+| binning       | true / false         | dis     | Pixel binning   | combines adjacent pixels into one to increase sensitivity and reduce noise, usually at the cost of resolution. It’s useful for low-light conditions or to increase frame rate.
+
+en = enabled
+sd = sensor-dependent
+ro = read-only
+dis = disabled
+*/
+
+    // Add all available fields
+    snprintf(line, sizeof(line), "<li>Frame Size: %d</li>", s->status.framesize);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Scale: %d</li>", s->status.scale);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Binning: %d</li>", s->status.binning);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Quality: %d</li>", s->status.quality);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Brightness: %d</li>", s->status.brightness);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Contrast: %d</li>", s->status.contrast);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Saturation: %d</li>", s->status.saturation);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Sharpness: %d</li>", s->status.sharpness);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Denoise Effect: %d</li>", s->status.denoise);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Special Effect: %d</li>", s->status.special_effect);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>White Balance Mode: %d</li>", s->status.wb_mode);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>AWB: %d</li>", s->status.awb);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>AWB Gain: %d</li>", s->status.awb_gain);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Automatic Exposure Control: %d</li>", s->status.aec);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>AEC2: %d</li>", s->status.aec2);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Aggressiveness or intensity of AE: %d</li>", s->status.ae_level);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Current Value of the AEC: %d</li>", s->status.aec_value);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Auto Gain Control: %d</li>", s->status.agc);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>\"Manual\" Gain : %d</li>", s->status.agc_gain);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Gain Ceiling: %d</li>", s->status.gainceiling);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Bad Pixel Correction (BPC): %d</li>", s->status.bpc);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>White Pixel Correction (WPC): %d</li>", s->status.wpc);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Raw Gamma Correction: %d</li>", s->status.raw_gma);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Lens Correction: %d</li>", s->status.lenc);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>H-Mirror: %d</li>", s->status.hmirror);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>V-Flip: %d</li>", s->status.vflip);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Downsizing and Cropping Window: %d</li>", s->status.dcw);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    snprintf(line, sizeof(line), "<li>Test Color Bars: %d</li>", s->status.colorbar);
+    strncat(html, line, sizeof(html) - strlen(html) - 1);
+
+    // end HTML
+    strncat(html, "</ol></body></html>", sizeof(html) - strlen(html) - 1);
+
+	httpd_resp_set_type(req, "text/html");
+	httpd_resp_send(req, html, strlen(html));
+
+  return res;
+}
+
 bool init_webserver()
 {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.max_uri_handlers = 1;
+  config.max_uri_handlers = 2;
   config.recv_wait_timeout = 30;  // 60 seconds receive timeout
   config.send_wait_timeout = 30;  // 60 seconds send timeout
   config.keep_alive_enable = true;  // Keep connection alive longer
@@ -251,6 +408,15 @@ bool init_webserver()
     };
 
     httpd_register_uri_handler(camera_httpd, &index_uri);
+    
+    httpd_uri_t st_uri = {
+      .uri = "/st",
+      .method = HTTP_GET,
+      .handler = status_handler,
+      .user_ctx = NULL
+    };
+    
+    httpd_register_uri_handler(camera_httpd, &st_uri);
   }
   return true;
 }
