@@ -9,6 +9,16 @@
 #include "nvs_flash.h"
 
 #include "esp_camera.h"
+
+//for sdmmc 1bit
+#include "driver/sdmmc_host.h"
+#include "driver/sdmmc_defs.h"
+#include "sdmmc_cmd.h"
+#include "esp_vfs_fat.h"
+
+sdmmc_card_t* card = NULL;
+
+
 // ===========================
 // Enter your WiFi credentials
 // ===========================
@@ -184,6 +194,55 @@ bool connect_wifi(void)
 	ESP_ERROR_CHECK(esp_wifi_start());
 
   return true;
+}
+
+bool mountfs(void)
+{
+	sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+	host.flags = SDMMC_HOST_FLAG_1BIT; // force 1 or 4-bit mode
+	//Important: SDMMC_HOST_FLAG_1BIT ensures the host uses only one data line (D0) instead of 4.
+
+	sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+	slot_config.width = 1; // 1:1-bit mode, 4:4-bit mode
+
+//ESP32-CAM 1bit mode needs
+//pull-up CD/DATA3 pin of sdcard slot (GPIO13 on ESP32-CAM) to 3.3V to prevent sdcard go into spi mode!!!
+	slot_config.cmd = 15;
+	slot_config.clk = 14;
+	slot_config.d0 = 2;
+
+
+	esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+		.format_if_mount_failed = false,
+		.max_files = 2,
+		.allocation_unit_size = 16 * 1024
+	};
+
+	esp_err_t ret = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot_config, &mount_config, &card);
+
+	if (ret != ESP_OK)
+	{
+		if (ret == ESP_FAIL)
+		{
+			printf("Failed to mount filesystem.\n");
+		}else{
+			printf("Failed to initialize the card (%s).\n", esp_err_to_name(ret));
+		}
+		return false;
+	}
+
+	printf("SD card mounted successfully.\n");
+
+	return true;
+}
+
+void unmountfs(void)
+{
+    if (card) {
+        esp_vfs_fat_sdcard_unmount("/sdcard", card);
+        card = NULL;
+        printf("SD card unmounted.\n");
+    }
 }
 
 static esp_err_t capture_handler(httpd_req_t *req)
@@ -388,10 +447,47 @@ dis = disabled
   return res;
 }
 
+//save a picture when /save page called
+static esp_err_t save_handler(httpd_req_t *req)
+{
+	esp_err_t res = ESP_OK;
+	int r = 0;
+
+	if(mountfs() && take_picture())
+	{
+		FILE *f = fopen("/sdcard/test.jpg", "wb");
+		if(f == NULL)
+		{
+			printf("Fail file open\n");
+			return res;
+		}
+
+		r = fwrite(fb->buf, 1, fb->len, f);
+		printf("File write: %d/%d bytes\n", r, fb->len);
+
+		fflush(f);
+		fclose(f);
+		forget_picture();
+
+	}else res = ESP_FAIL;
+
+	char html[256];
+    memset(html, 0, sizeof(html));
+
+	//start HTML
+	snprintf(html, sizeof(html), "<html><body><h2>Saved %d bytes</h2></body></html>", r);
+
+	httpd_resp_set_type(req, "text/html");
+	httpd_resp_send(req, html, strlen(html));
+
+	unmountfs();
+	return res;
+}
+
 bool init_webserver()
 {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.max_uri_handlers = 2;
+  config.max_uri_handlers = 3;
   config.recv_wait_timeout = 30;  // 60 seconds receive timeout
   config.send_wait_timeout = 30;  // 60 seconds send timeout
   config.keep_alive_enable = true;  // Keep connection alive longer
@@ -417,13 +513,18 @@ bool init_webserver()
     };
     
     httpd_register_uri_handler(camera_httpd, &st_uri);
+
+    httpd_uri_t save_uri = {
+      .uri = "/save",
+      .method = HTTP_GET,
+      .handler = save_handler,
+      .user_ctx = NULL
+    };
+    
+    httpd_register_uri_handler(camera_httpd, &save_uri);
+
   }
   return true;
-}
-
-void camera_task(void *pv) {
-    init_camera();
-    vTaskDelete(NULL);
 }
 
 void setup()
@@ -436,8 +537,6 @@ void setup()
 	&& init_camera()
 	&& init_webserver())
 	{
-//		xTaskCreate(camera_task, "cam", 8192, NULL, 5, NULL);
-
 		ESP_LOGI(TAG_CAMERA, "All good!");
 	}
 }
@@ -445,7 +544,7 @@ void setup()
 void app_main(void)
 {
 	setup();
-	
+
     while (1) {
         // Do something repeatedly
 //      printf("Hello ESP-IDF\n");
