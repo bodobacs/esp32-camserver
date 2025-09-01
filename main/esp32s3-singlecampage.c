@@ -7,7 +7,6 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
-
 #include "esp_camera.h"
 
 //for sdmmc 1bit
@@ -16,8 +15,21 @@
 #include "sdmmc_cmd.h"
 #include "esp_vfs_fat.h"
 
-sdmmc_card_t* card = NULL;
+#if CONFIG_IDF_TARGET_ESP32
 
+#define SDMMC_1BIT_CMD	15;
+#define SDMMC_1BIT_CLK	14;
+#define SDMMC_1BIT_D0	2;
+
+#elif CONFIG_IDF_TARGET_ESP32S3
+
+#define SDMMC_1BIT_CMD	38;
+#define SDMMC_1BIT_CLK	39;
+#define SDMMC_1BIT_D0	40;
+
+#endif
+
+sdmmc_card_t* card = NULL;
 
 // ===========================
 // Enter your WiFi credentials
@@ -27,23 +39,45 @@ const char *password = "Csivi0r0kkel";
 
 camera_fb_t *fb = NULL;
 
+#if CONFIG_IDF_TARGET_ESP32
 //checked for ESP32-CAM - OV2640
-#define PWDN_GPIO_NUM 32 //ok
-#define RESET_GPIO_NUM -1 //ok
-#define XCLK_GPIO_NUM 0 //ok
-#define SIOD_GPIO_NUM 26 //ok
-#define SIOC_GPIO_NUM 27 //ok
-#define Y9_GPIO_NUM 35 //ok
-#define Y8_GPIO_NUM 34 //ok
-#define Y7_GPIO_NUM 39 //ok
-#define Y6_GPIO_NUM 36 //ok
-#define Y5_GPIO_NUM 21 //ok
-#define Y4_GPIO_NUM 19 //ok
-#define Y3_GPIO_NUM 18 //ok
-#define Y2_GPIO_NUM 5 //ok
-#define VSYNC_GPIO_NUM 25 //ok
-#define HREF_GPIO_NUM 23 //ok
-#define PCLK_GPIO_NUM 22 //ok
+#define PWDN_GPIO_NUM	32 //ok
+#define RESET_GPIO_NUM	-1 //ok
+#define XCLK_GPIO_NUM	0 //ok
+#define SIOD_GPIO_NUM	26 //ok
+#define SIOC_GPIO_NUM	27 //ok
+#define Y9_GPIO_NUM		35 //ok
+#define Y8_GPIO_NUM		34 //ok
+#define Y7_GPIO_NUM		39 //ok
+#define Y6_GPIO_NUM		36 //ok
+#define Y5_GPIO_NUM		21 //ok
+#define Y4_GPIO_NUM		19 //ok
+#define Y3_GPIO_NUM		18 //ok
+#define Y2_GPIO_NUM		5 //ok
+#define VSYNC_GPIO_NUM	25 //ok
+#define HREF_GPIO_NUM	23 //ok
+#define PCLK_GPIO_NUM	22 //ok
+
+#elif CONFIG_IDF_TARGET_ESP32S3
+// ESP32-S3 module with OV2640
+#define PWDN_GPIO_NUM	-1
+#define RESET_GPIO_NUM	-1
+#define XCLK_GPIO_NUM	15
+#define SIOD_GPIO_NUM	4
+#define SIOC_GPIO_NUM	5
+#define Y9_GPIO_NUM		16
+#define Y8_GPIO_NUM		17
+#define Y7_GPIO_NUM		18
+#define Y6_GPIO_NUM		12
+#define Y5_GPIO_NUM		10
+#define Y4_GPIO_NUM		8
+#define Y3_GPIO_NUM		9
+#define Y2_GPIO_NUM		11
+#define VSYNC_GPIO_NUM	6
+#define HREF_GPIO_NUM	7
+#define PCLK_GPIO_NUM	13
+
+#endif
 
 //for checking psram
 #include "esp_heap_caps.h"
@@ -52,13 +86,21 @@ static const char *TAG_CAMERA = "camera";
 
 void psram_available(void)
 {
+
 #if CONFIG_IDF_TARGET_ESP32
-    size_t psram = esp_psram_get_size();
-#else
-    size_t psram = psram_found() ? esp_psram_get_available_size() : 0;
+
+	ESP_LOGI(TAG_CAMERA, "Total HEAP size: %d, PSRAM size: %d",
+		heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+		heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
+#elif CONFIG_IDF_TARGET_ESP32S3
+
+	ESP_LOGI(TAG_CAMERA, "Total HEAP size: %d, PSRAM size: %d",
+		heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+		heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
 #endif
 
-	ESP_LOGI(TAG_CAMERA, "Total HEAP size: %d, PSRAM size: %d", heap_caps_get_total_size(MALLOC_CAP_SPIRAM), psram);
 }
 
 bool init_camera(void)
@@ -186,6 +228,7 @@ bool connect_wifi(void)
 														ESP_EVENT_ANY_ID,
 														&wifi_event_handler,
 														NULL, NULL));
+
 	ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
 														IP_EVENT_STA_GOT_IP,
 														&wifi_event_handler,
@@ -207,10 +250,9 @@ bool mountfs(void)
 
 //ESP32-CAM 1bit mode needs
 //pull-up CD/DATA3 pin of sdcard slot (GPIO13 on ESP32-CAM) to 3.3V to prevent sdcard go into spi mode!!!
-	slot_config.cmd = 15;
-	slot_config.clk = 14;
-	slot_config.d0 = 2;
-
+	slot_config.cmd = SDMMC_1BIT_CMD;
+	slot_config.clk = SDMMC_1BIT_CLK;
+	slot_config.d0 = SDMMC_1BIT_D0;
 
 	esp_vfs_fat_sdmmc_mount_config_t mount_config = {
 		.format_if_mount_failed = false,
